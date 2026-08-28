@@ -577,7 +577,7 @@ extension Strings {
         updateChecking: "確認中…",
         updateUpToDate: "最新バージョンを使用しています。",
         updateAvailablePrefix: "アップデートが利用できます：",
-        updateInstallButton: "ダウンロードしてインストール",
+        updateInstallButton: "GitHub で変更を見る",
         updateDownloading: "アップデートをダウンロード中…",
         updateInstalling: "インストールして再起動中…",
         updateFailedPrefix: "確認できませんでした：",

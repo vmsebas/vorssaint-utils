@@ -25,7 +25,7 @@ When a feature needs a macOS permission such as Accessibility, Screen Recording 
 
 Vorssaint opens only a few kinds of connection, and each one belongs to a visible feature.
 
-1. **The update check, automatic and easy to switch off.** So it can tell you when a newer version exists, Vorssaint asks GitHub's public releases API at `api.github.com` for this project's latest release. The request carries only a standard user agent with the app name and its version, and no account, identifier or usage data go along with it. It runs a short while after launch and now and then while the app is open. You can turn it off in Settings under About, and once it is off no update requests are made. If you choose to install an offered update, the disk image comes from GitHub.
+1. **The update check, automatic and easy to switch off.** So it can tell you when a newer version exists, Vorssaint asks GitHub's public releases API at `api.github.com` for this project's latest release. The request carries only a standard user agent with the app name and its version, and no account, identifier or usage data go along with it. It runs a short while after launch and now and then while the app is open. You can turn it off in Settings under About, and once it is off no update requests are made. In this fork the updater is notify-only: it never downloads or installs anything. Confirming an update opens the releases page in your browser so the changes can be reviewed and the fork rebuilt from source (see [BUILD.md](../BUILD.md)).
 
 2. **The internet speed test, only when you ask.** The optional speed test in the Network section reaches Cloudflare's public speed endpoints at `speed.cloudflare.com` to measure latency and your download and upload throughput. This happens only when you start a test yourself, and never on its own.
 
@@ -37,7 +37,9 @@ Vorssaint opens only a few kinds of connection, and each one belongs to a visibl
 
 The link only works on this Mac, and only while Vorssaint is running. Anyone who can use this Mac and has the link can open the file.
 
-6. **Temporary recording links, only when you choose to create one.** The finished video is compressed on your Mac and stored in a private local folder. It is served on the same loopback HTTP server for 1 or 6 hours. The video is never POSTed. When the time ends or you delete the link, the local file is removed. The link only works on this Mac while Vorssaint is running.
+Optional Tailscale mode, off by default: with `localShareTailscaleEnabled` switched on (see [BUILD.md](../BUILD.md)), new links use this Mac's own Tailscale address in the private `100.64.0.0/10` range instead of loopback, so your other devices signed into your own tailnet can open them. The file is still stored and served only by this Mac; nothing is uploaded. The app never binds to a LAN or public interface, and it refuses to store any share endpoint outside loopback and that private range.
+
+6. **Temporary recording links, only when you choose to create one.** The finished video is compressed on your Mac and stored in a private local folder. It is served on the same loopback HTTP server for 1 or 6 hours. The video is never POSTed. When the time ends or you delete the link, the local file is removed. The link only works on this Mac while Vorssaint is running. The same optional Tailscale mode described above applies to recording links.
 
 7. **Feedback, only when you press Save.** A submission writes the category you choose and the text you type to a private local folder. The optional technical details switch adds only the app version and build, macOS version, Mac model and app language shown in the form. Nothing is uploaded. The file stays until you delete it.
 

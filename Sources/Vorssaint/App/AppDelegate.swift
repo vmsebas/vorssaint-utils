@@ -1725,10 +1725,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         window.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
     }
 
-    /// The pre-install update preview, shown before any download from BOTH the
-    /// Settings install button and the menu panel's update banner (the blue
-    /// button most people use), so the changelog is always seen first. In the
-    /// Developer build `downloadAndInstall()` is a no-op, so confirming is safe.
+    /// The update preview, shown from BOTH the Settings update button and the
+    /// menu panel's update banner (the blue button most people use), so the
+    /// changelog is always seen first. In this privacy-safe fork confirming
+    /// never downloads or installs anything: it opens the upstream releases
+    /// page in the browser so the changes can be reviewed and the fork
+    /// rebuilt from source.
     func showUpdatePreview() {
         guard case let .available(version) = UpdateService.shared.state else { return }
         closePopover()

@@ -11,8 +11,10 @@ struct LocalShareArtifact: Sendable {
     let expiresAt: Date
 }
 
-/// Serves share artifacts on 127.0.0.1 only. The socket is never bound to a
-/// public interface, so a copied link cannot be opened from another machine.
+/// Serves share artifacts on 127.0.0.1, and — only with the opt-in Tailscale
+/// preference — additionally on this Mac's own tailnet address (100.64.0.0/10).
+/// Each socket is bound to one specific address; nothing ever binds to
+/// 0.0.0.0, so a copied link can never be opened from the LAN or the internet.
 final class LocalShareHTTPServer: @unchecked Sendable {
     static let shared = LocalShareHTTPServer()
 
@@ -21,6 +23,9 @@ final class LocalShareHTTPServer: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
     private var portValue: UInt16 = 0
+    private var tailscaleFD: Int32 = -1
+    private var tailscaleSource: DispatchSourceRead?
+    private var tailscaleHostValue: String?
 
     var port: UInt16 {
         queue.sync { portValue }
@@ -32,10 +37,18 @@ final class LocalShareHTTPServer: @unchecked Sendable {
 
     func ensureListening() throws -> UInt16 {
         try queue.sync {
-            if listenFD >= 0, portValue > 0 { return portValue }
-            try startLocked()
+            if listenFD < 0 || portValue == 0 {
+                try startLocked()
+            }
+            syncTailscaleLocked()
             return portValue
         }
+    }
+
+    /// The host new links should carry: the tailnet address when the opt-in
+    /// is enabled and its listener is bound, loopback otherwise.
+    func preferredShareHost() -> String {
+        queue.sync { tailscaleHostValue ?? LocalShareSupport.loopbackHost }
     }
 
     func register(_ artifact: LocalShareArtifact) {
@@ -48,34 +61,14 @@ final class LocalShareHTTPServer: @unchecked Sendable {
     }
 
     private func startLocked() throws {
-        let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
-        guard fd >= 0 else { throw POSIXError(.ECONNREFUSED) }
-
-        var reuse: Int32 = 1
-        _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse,
-                       socklen_t(MemoryLayout.size(ofValue: reuse)))
-        var nosig: Int32 = 1
-        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig,
-                       socklen_t(MemoryLayout.size(ofValue: nosig)))
-
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_addr = in_addr(s_addr: inet_addr(LocalShareSupport.loopbackHost))
-
         let preferred = storedPort()
-        var bound = false
-        if preferred > 0 {
-            addr.sin_port = preferred.bigEndian
-            bound = bindIPv4(fd, &addr)
+        var port = preferred
+        var fd = port > 0 ? boundSocket(host: LocalShareSupport.loopbackHost, port: port) : -1
+        if fd < 0 {
+            port = 0
+            fd = boundSocket(host: LocalShareSupport.loopbackHost, port: 0)
         }
-        if !bound {
-            addr.sin_port = 0
-            guard bindIPv4(fd, &addr) else {
-                close(fd)
-                throw POSIXError(.EADDRINUSE)
-            }
-        }
+        guard fd >= 0 else { throw POSIXError(.EADDRINUSE) }
         guard listen(fd, 16) == 0 else {
             close(fd)
             throw POSIXError(.ECONNREFUSED)
@@ -96,21 +89,81 @@ final class LocalShareHTTPServer: @unchecked Sendable {
         listenFD = fd
         portValue = UInt16(bigEndian: actual.sin_port)
         UserDefaults.standard.set(Int(portValue), forKey: DefaultsKey.localShareListenPort)
+        acceptSource = acceptSourceFor(fd)
+    }
 
+    /// Binds or tears down the optional tailnet listener so it always matches
+    /// the preference and the interface's current address. Called on the
+    /// serving queue.
+    private func syncTailscaleLocked() {
+        let wanted = LocalShareSupport.tailscaleSharingEnabled
+            ? LocalShareSupport.tailscaleIPv4Address()
+            : nil
+        if tailscaleHostValue == wanted, wanted == nil || tailscaleFD >= 0 { return }
+        if tailscaleFD >= 0 {
+            tailscaleSource?.cancel()   // the cancel handler closes the socket
+            tailscaleSource = nil
+            tailscaleFD = -1
+            tailscaleHostValue = nil
+        }
+        guard let host = wanted, portValue > 0 else { return }
+        let fd = boundSocket(host: host, port: portValue)
+        guard fd >= 0, listen(fd, 16) == 0 else {
+            if fd >= 0 { close(fd) }
+            return
+        }
+        tailscaleFD = fd
+        tailscaleHostValue = host
+        tailscaleSource = acceptSourceFor(fd)
+    }
+
+    private func acceptSourceFor(_ fd: Int32) -> DispatchSourceRead {
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source.setEventHandler { [weak self] in
-            self?.acceptOne()
+            self?.acceptOne(on: fd)
         }
         source.setCancelHandler {
             Darwin.close(fd)
         }
         source.resume()
-        acceptSource = source
+        return source
     }
 
     private func storedPort() -> UInt16 {
         let value = UserDefaults.standard.integer(forKey: DefaultsKey.localShareListenPort)
         return UInt16(exactly: value) ?? 0
+    }
+
+    /// A TCP socket bound to exactly one IPv4 address, which must be loopback
+    /// or this Mac's own tailnet address. Returns -1 on failure.
+    private func boundSocket(host: String, port: UInt16) -> Int32 {
+        guard host == LocalShareSupport.loopbackHost
+            || LocalShareSupport.isTailscaleIPv4(host) else { return -1 }
+        let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        guard fd >= 0 else { return -1 }
+
+        var reuse: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse,
+                       socklen_t(MemoryLayout.size(ofValue: reuse)))
+        var nosig: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig,
+                       socklen_t(MemoryLayout.size(ofValue: nosig)))
+
+        var raw = in_addr()
+        guard inet_pton(AF_INET, host, &raw) == 1 else {
+            close(fd)
+            return -1
+        }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_addr = raw
+        addr.sin_port = port.bigEndian
+        guard bindIPv4(fd, &addr) else {
+            close(fd)
+            return -1
+        }
+        return fd
     }
 
     private func bindIPv4(_ fd: Int32, _ addr: inout sockaddr_in) -> Bool {
@@ -121,12 +174,12 @@ final class LocalShareHTTPServer: @unchecked Sendable {
         }
     }
 
-    private func acceptOne() {
+    private func acceptOne(on fd: Int32) {
         var addr = sockaddr_storage()
         var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
         let client = withUnsafeMutablePointer(to: &addr) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sock in
-                accept(listenFD, sock, &length)
+                accept(fd, sock, &length)
             }
         }
         guard client >= 0 else { return }

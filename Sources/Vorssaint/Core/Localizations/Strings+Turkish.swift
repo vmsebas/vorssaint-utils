@@ -577,7 +577,7 @@ extension Strings {
         updateChecking: "Denetleniyor…",
         updateUpToDate: "En son sürümdesin.",
         updateAvailablePrefix: "Güncelleme var:",
-        updateInstallButton: "İndir ve yükle",
+        updateInstallButton: "Değişiklikleri GitHub'da gör",
         updateDownloading: "Güncelleme indiriliyor…",
         updateInstalling: "Yükleniyor ve yeniden başlatılıyor…",
         updateFailedPrefix: "Denetlenemedi:",

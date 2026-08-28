@@ -15034,7 +15034,36 @@ struct MetricsTests {
                "a remote HTTPS host is never treated as a share endpoint")
         expect(LocalShareSupport.isLocalLoopbackEndpoint(
                     URL(string: "http://127.0.0.1:18765")!),
-               "loopback HTTP is the only accepted share endpoint")
+               "loopback HTTP is an accepted share endpoint")
+        expect(LocalShareSupport.isTailscaleIPv4("100.64.0.1")
+                && LocalShareSupport.isTailscaleIPv4("100.127.255.254")
+                && !LocalShareSupport.isTailscaleIPv4("100.63.255.255")
+                && !LocalShareSupport.isTailscaleIPv4("100.128.0.1")
+                && !LocalShareSupport.isTailscaleIPv4("192.168.1.10"),
+               "only the Tailscale CGNAT range 100.64.0.0/10 counts as a tailnet host")
+        expect(LocalShareSupport.isPrivateShareEndpoint(
+                    URL(string: "http://100.101.102.103:18765")!),
+               "a tailnet address may hold a share endpoint")
+        expect(!LocalShareSupport.isPrivateShareEndpoint(
+                    URL(string: "http://192.168.1.10:18765")!)
+                && !LocalShareSupport.isPrivateShareEndpoint(
+                    URL(string: "http://93.184.216.34:18765")!)
+                && !LocalShareSupport.isPrivateShareEndpoint(
+                    URL(string: "https://screenshots.example:443")!),
+               "LAN, public and HTTPS hosts are never share endpoints")
+        expect(LocalShareSupport.viewURL(host: "100.64.0.7",
+                                         port: 18_765,
+                                         id: localShareID)?.absoluteString
+                == "http://100.64.0.7:18765/s/\(localShareID)",
+               "the opt-in Tailscale mode builds links on the tailnet address")
+        expect(LocalShareSupport.baseURL(host: "203.0.113.5", port: 18_765) == nil,
+               "share URLs refuse any host outside loopback and the tailnet range")
+        let updaterSource = (try? String(
+            contentsOfFile: "Sources/Vorssaint/Services/Update/UpdateService.swift",
+            encoding: .utf8)) ?? ""
+        expect(!updaterSource.contains("Vorssaint-update.dmg")
+                && !updaterSource.contains("dataTask(with: downloadURL)"),
+               "the fork updater is notify-only and never downloads the upstream DMG")
         let shareSourcePaths = [
             "Sources/Vorssaint/Services/QuickTools/ScreenshotSharingSupport.swift",
             "Sources/Vorssaint/Services/QuickTools/ScreenshotShareService.swift",
@@ -16615,7 +16644,8 @@ struct MetricsTests {
                 && !backupKeys.contains(DefaultsKey.statusItemPlacementGeneration)
                 && !backupKeys.contains(DefaultsKey.displaysSwitchedOff)
                 && !backupKeys.contains(DefaultsKey.screenshotSharingDeveloperEndpoint)
-                && !backupKeys.contains(DefaultsKey.localShareListenPort),
+                && !backupKeys.contains(DefaultsKey.localShareListenPort)
+                && !backupKeys.contains(DefaultsKey.localShareTailscaleEnabled),
                "backup never carries private content, live state or machine markers")
         expect(Defaults.registeredDefaults[DefaultsKey.displaysSwitchedOff] == nil,
                "a display switched off is a repair note for this machine, not a setting")

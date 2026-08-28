@@ -37,6 +37,7 @@ enum ScreenshotSharingSupport {
     static let maximumUploadBytes = maximumShareBytes
 
     static func localRecord(id: String,
+                            host: String = LocalShareSupport.loopbackHost,
                             port: UInt16,
                             expiresAt: Date,
                             deleteToken: String,
@@ -45,8 +46,8 @@ enum ScreenshotSharingSupport {
               LocalShareSupport.isValidDeleteToken(deleteToken),
               expiresAt > now,
               expiresAt <= now.addingTimeInterval(24 * 60 * 60 + 5 * 60),
-              let endpoint = LocalShareSupport.baseURL(port: port),
-              LocalShareSupport.isLocalLoopbackEndpoint(endpoint)
+              let endpoint = LocalShareSupport.baseURL(host: host, port: port),
+              LocalShareSupport.isPrivateShareEndpoint(endpoint)
         else { return nil }
         return ScreenshotShareRecord(id: id,
                                      endpoint: endpoint,
@@ -55,7 +56,7 @@ enum ScreenshotSharingSupport {
     }
 
     static func acceptsStoredEndpoint(_ url: URL) -> Bool {
-        LocalShareSupport.isLocalLoopbackEndpoint(url)
+        LocalShareSupport.isPrivateShareEndpoint(url)
     }
 
     static func viewURL(port: UInt16, id: String) -> URL? {

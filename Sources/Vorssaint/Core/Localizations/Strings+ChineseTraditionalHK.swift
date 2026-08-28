@@ -578,7 +578,7 @@ extension Strings {
         updateChecking: "檢查中…",
         updateUpToDate: "你已使用最新版本。",
         updateAvailablePrefix: "有可用更新：",
-        updateInstallButton: "下載並安裝",
+        updateInstallButton: "在 GitHub 查看變更",
         updateDownloading: "正在下載更新…",
         updateInstalling: "正在安裝並重新啟動…",
         updateFailedPrefix: "無法檢查：",

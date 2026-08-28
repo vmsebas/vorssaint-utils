@@ -180,7 +180,7 @@ To remove Vorssaint completely, including its settings and permissions:
 
 ## Private by default
 
-Vorssaint is local-first, with no account, analytics or tracking. Temporary screenshot and recording links stay on this Mac (loopback only). Feedback is saved locally. Other optional network use is limited to things you can see: GitHub update checks, the Cloudflare speed test, Homebrew actions and App Store catalog lookups. The full story is in the [privacy notes](docs/PRIVACY.md). See [BUILD.md](BUILD.md) to compile this fork on Apple Silicon.
+Vorssaint is local-first, with no account, analytics or tracking. Temporary screenshot and recording links stay on this Mac (loopback only, with an optional opt-in for your own Tailscale devices). Feedback is saved locally. The in-app updater is notify-only and never downloads or installs anything. Other optional network use is limited to things you can see: GitHub update checks, the Cloudflare speed test, Homebrew actions and App Store catalog lookups. The full story is in the [privacy notes](docs/PRIVACY.md). See [BUILD.md](BUILD.md) to compile this fork on Apple Silicon and to update it safely when upstream releases a new version.
 
 Permissions get the same treatment. Every one is optional, the app explains each in plain words, shows which features actually use it, and even tells you when a permission you granted is no longer needed by anything, with a shortcut to revoke it.
 

@@ -518,6 +518,10 @@ enum DefaultsKey {
     static let screenshotSharingDeveloperEndpoint = "screenshotSharingDeveloperEndpoint"
     // Loopback port for local temporary links. Machine-local; not portable.
     static let localShareListenPort = "localShareListenPort"
+    // Opt-in: also serve local share links on this Mac's own Tailscale address
+    // (100.64.0.0/10), so the user's OTHER devices on their private tailnet
+    // can open them. Off by default; nothing ever binds to a public interface.
+    static let localShareTailscaleEnabled = "localShareTailscaleEnabled"
     static let panelUtilityScreenshot = "panelUtilityScreenshot"
 
     // Screen recorder - records the picked area, keeps the untouched master

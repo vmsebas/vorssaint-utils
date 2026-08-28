@@ -76,8 +76,10 @@ final class ScreenshotShareService: ObservableObject {
         let id = LocalShareSupport.randomIdentifier()
         let deleteToken = LocalShareSupport.randomDeleteToken()
         let expiresAt = Date().addingTimeInterval(TimeInterval(duration.rawValue))
+        // Loopback unless the Tailscale opt-in is on and its listener is up.
+        let host = LocalShareHTTPServer.shared.preferredShareHost()
         guard let record = ScreenshotSharingSupport.localRecord(
-            id: id, port: port, expiresAt: expiresAt, deleteToken: deleteToken)
+            id: id, host: host, port: port, expiresAt: expiresAt, deleteToken: deleteToken)
         else { throw ScreenshotShareError.invalidResponse }
 
         guard let directory = filesDirectory,

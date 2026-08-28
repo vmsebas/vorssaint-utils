@@ -46,6 +46,7 @@ enum RecordingSharingSupport {
     static let audioBitRate = 128_000
 
     static func localRecord(id: String,
+                            host: String = LocalShareSupport.loopbackHost,
                             port: UInt16,
                             expiresAt: Date,
                             deleteToken: String,
@@ -54,8 +55,8 @@ enum RecordingSharingSupport {
               LocalShareSupport.isValidDeleteToken(deleteToken),
               expiresAt > now,
               expiresAt <= now.addingTimeInterval(6 * 60 * 60 + 5 * 60),
-              let endpoint = LocalShareSupport.baseURL(port: port),
-              LocalShareSupport.isLocalLoopbackEndpoint(endpoint)
+              let endpoint = LocalShareSupport.baseURL(host: host, port: port),
+              LocalShareSupport.isPrivateShareEndpoint(endpoint)
         else { return nil }
         return RecordingShareRecord(id: id,
                                     endpoint: endpoint,
@@ -64,7 +65,7 @@ enum RecordingSharingSupport {
     }
 
     static func acceptsStoredEndpoint(_ url: URL) -> Bool {
-        LocalShareSupport.isLocalLoopbackEndpoint(url)
+        LocalShareSupport.isPrivateShareEndpoint(url)
     }
 
     static func viewURL(port: UInt16, id: String) -> URL? {
