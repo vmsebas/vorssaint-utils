@@ -31,76 +31,35 @@ struct ScreenshotShareRecord: Codable, Equatable, Identifiable {
     }
 }
 
-struct ScreenshotShareResponse: Decodable {
-    let id: String
-    let viewPath: String
-    let expiresAt: String
-    let deleteToken: String
-}
-
 enum ScreenshotSharingSupport {
-    static let productionEndpoint = URL(string: "https://screenshots.vorssaint.com")!
-    static let developerBundleIdentifier = "com.vorssaint.utils.dev"
-    static let maximumUploadBytes = 25 * 1_024 * 1_024
+    static let maximumShareBytes = 25 * 1_024 * 1_024
+    /// Kept so older test names and comments still describe the same cap.
+    static let maximumUploadBytes = maximumShareBytes
 
-    static func endpoint(bundleIdentifier: String?, developerOverride: String?) -> URL {
-        guard bundleIdentifier == developerBundleIdentifier,
-              let developerOverride,
-              let candidate = sanitizedEndpoint(developerOverride)
-        else { return productionEndpoint }
-        return candidate
-    }
-
-    static func sanitizedEndpoint(_ value: String) -> URL? {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard var components = URLComponents(string: trimmed),
-              components.scheme?.lowercased() == "https",
-              components.host != nil,
-              components.user == nil,
-              components.password == nil,
-              components.query == nil,
-              components.fragment == nil,
-              components.path.isEmpty || components.path == "/"
-        else { return nil }
-        components.scheme = "https"
-        components.path = ""
-        return components.url
-    }
-
-    static func uploadURL(endpoint: URL, duration: ScreenshotShareDuration) -> URL? {
-        let base = endpoint.appendingPathComponent("v1", isDirectory: true)
-            .appendingPathComponent("screenshots", isDirectory: false)
-        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
-            return nil
-        }
-        components.queryItems = [URLQueryItem(name: "expiresIn",
-                                               value: String(duration.rawValue))]
-        return components.url
-    }
-
-    static func record(response: ScreenshotShareResponse,
-                       endpoint: URL,
-                       now: Date = Date()) -> ScreenshotShareRecord? {
-        guard let expiresAt = expirationDate(response.expiresAt) else { return nil }
-        guard response.id.range(of: "^[A-Za-z0-9_-]{32}$",
-                                options: .regularExpression) != nil,
-              response.deleteToken.range(of: "^[A-Za-z0-9_-]{43}$",
-                                         options: .regularExpression) != nil,
-              response.viewPath == "/s/\(response.id)",
+    static func localRecord(id: String,
+                            host: String = LocalShareSupport.loopbackHost,
+                            port: UInt16,
+                            expiresAt: Date,
+                            deleteToken: String,
+                            now: Date = Date()) -> ScreenshotShareRecord? {
+        guard LocalShareSupport.isValidIdentifier(id),
+              LocalShareSupport.isValidDeleteToken(deleteToken),
               expiresAt > now,
-              expiresAt <= now.addingTimeInterval(24 * 60 * 60 + 5 * 60)
+              expiresAt <= now.addingTimeInterval(24 * 60 * 60 + 5 * 60),
+              let endpoint = LocalShareSupport.baseURL(host: host, port: port),
+              LocalShareSupport.isPrivateShareEndpoint(endpoint)
         else { return nil }
-        return ScreenshotShareRecord(id: response.id,
+        return ScreenshotShareRecord(id: id,
                                      endpoint: endpoint,
                                      expiresAt: expiresAt,
-                                     deleteToken: response.deleteToken)
+                                     deleteToken: deleteToken)
     }
 
-    static func expirationDate(_ value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: value) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: value)
+    static func acceptsStoredEndpoint(_ url: URL) -> Bool {
+        LocalShareSupport.isPrivateShareEndpoint(url)
+    }
+
+    static func viewURL(port: UInt16, id: String) -> URL? {
+        LocalShareSupport.viewURL(port: port, id: id)
     }
 }

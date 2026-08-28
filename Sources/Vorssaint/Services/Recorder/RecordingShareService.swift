@@ -19,35 +19,19 @@ final class RecordingShareService: ObservableObject {
 
     @Published private(set) var records: [RecordingShareRecord] = []
 
-    private let session: URLSession
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private var expiryRefresh: DispatchWorkItem?
     private var removedRecordIDs = Set<String>()
 
     private init() {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.httpCookieAcceptPolicy = .never
-        configuration.httpShouldSetCookies = false
-        configuration.timeoutIntervalForRequest = 180
-        configuration.timeoutIntervalForResource = 300
-        configuration.waitsForConnectivity = false
-        session = URLSession(configuration: configuration)
         refresh()
-    }
-
-    var endpoint: URL {
-        RecordingSharingSupport.endpoint(
-            bundleIdentifier: Bundle.main.bundleIdentifier,
-            developerOverride: UserDefaults.standard.string(
-                forKey: DefaultsKey.screenshotSharingDeveloperEndpoint))
     }
 
     func refresh(now: Date = Date()) {
         guard let stored = try? loadRecords() else {
             records = normalizedRecords(records, now: now)
+            publishArtifacts(records)
             scheduleExpiryRefresh(now: now)
             return
         }
@@ -55,12 +39,14 @@ final class RecordingShareService: ObservableObject {
         if active != stored {
             guard (try? saveRecords(active)) != nil else {
                 records = active
+                publishArtifacts(active)
                 scheduleExpiryRefresh(now: now)
                 return
             }
         }
         removedRecordIDs.removeAll()
         records = active
+        publishArtifacts(active)
         scheduleExpiryRefresh(now: now)
     }
 
@@ -80,68 +66,65 @@ final class RecordingShareService: ObservableObject {
               bytes <= RecordingSharingSupport.maximumUploadBytes
         else { throw RecordingShareError.invalidArtifact }
 
-        let serviceEndpoint = endpoint
-        guard let url = RecordingSharingSupport.uploadURL(endpoint: serviceEndpoint,
-                                                          duration: duration)
-        else { throw RecordingShareError.invalidEndpoint }
-
         do {
             try saveRecords(normalizedRecords(try loadRecords() + records))
         } catch {
             throw RecordingShareError.localStorage
         }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("video/mp4", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
-        request.setValue(String(bytes), forHTTPHeaderField: "Content-Length")
-
-        let data: Data
-        let response: URLResponse
+        let port: UInt16
         do {
-            (data, response) = try await session.upload(for: request, fromFile: file)
+            port = try LocalShareHTTPServer.shared.ensureListening()
         } catch {
-            throw RecordingShareError.unavailable
+            throw RecordingShareError.invalidEndpoint
         }
-        guard let http = response as? HTTPURLResponse else {
-            throw RecordingShareError.invalidResponse
-        }
-        guard http.statusCode == 201 else {
-            throw http.statusCode == 429 || http.statusCode == 503 || http.statusCode == 507
-                ? RecordingShareError.unavailable
-                : RecordingShareError.rejected
-        }
-        guard data.count <= 64 * 1_024,
-              let decoded = try? decoder.decode(RecordingShareResponse.self, from: data),
-              let record = RecordingSharingSupport.record(response: decoded,
-                                                           endpoint: serviceEndpoint)
+
+        let id = LocalShareSupport.randomIdentifier()
+        let deleteToken = LocalShareSupport.randomDeleteToken()
+        let expiresAt = Date().addingTimeInterval(TimeInterval(duration.rawValue))
+        // Loopback unless the Tailscale opt-in is on and its listener is up.
+        let host = LocalShareHTTPServer.shared.preferredShareHost()
+        guard let record = RecordingSharingSupport.localRecord(
+            id: id, host: host, port: port, expiresAt: expiresAt, deleteToken: deleteToken)
         else { throw RecordingShareError.invalidResponse }
+
+        guard let directory = filesDirectory,
+              PrivateFileStore.createDirectory(at: directory)
+        else { throw RecordingShareError.localStorage }
+
+        let destination = fileURL(for: id)
+        do {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.copyItem(at: file, to: destination)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o600], ofItemAtPath: destination.path)
+        } catch {
+            throw RecordingShareError.localStorage
+        }
 
         removedRecordIDs.remove(record.id)
         let updated = normalizedRecords(records + [record])
         do {
             try saveRecords(updated)
         } catch {
-            if (try? await deleteRemote(record)) != nil {
-                removedRecordIDs.insert(record.id)
-                throw RecordingShareError.localStorage
-            }
+            discardArtifact(id: record.id)
+            throw RecordingShareError.localStorage
         }
         records = updated
+        publishArtifacts(updated)
         scheduleExpiryRefresh()
         return record
     }
 
     func delete(_ record: RecordingShareRecord) async throws {
-        if record.expiresAt > Date() {
-            try await deleteRemote(record)
-        }
+        discardArtifact(id: record.id)
         removedRecordIDs.insert(record.id)
         let stored = try? loadRecords()
         let remaining = normalizedRecords((stored ?? []) + records)
         records = remaining
+        publishArtifacts(remaining)
         scheduleExpiryRefresh()
         if stored != nil, (try? saveRecords(remaining)) != nil {
             removedRecordIDs.remove(record.id)
@@ -155,28 +138,18 @@ final class RecordingShareService: ObservableObject {
         return pasteboard.setString(url.absoluteString, forType: .string)
     }
 
-    private func deleteRemote(_ record: RecordingShareRecord) async throws {
-        let url = record.endpoint.appendingPathComponent("v1", isDirectory: true)
-            .appendingPathComponent("recordings", isDirectory: true)
-            .appendingPathComponent(record.id, isDirectory: false)
-        var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
-        request.setValue("Bearer \(record.deleteToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let response: URLResponse
-        do {
-            (_, response) = try await session.data(for: request)
-        } catch {
-            throw RecordingShareError.unavailable
-        }
-        guard let http = response as? HTTPURLResponse,
-              http.statusCode == 204 || http.statusCode == 404
-        else { throw RecordingShareError.unavailable }
-    }
-
     private var storageDirectory: URL? {
         PrivateFileStore.containerURL?
             .appendingPathComponent("TemporaryRecordingLinks", isDirectory: true)
+    }
+
+    private var filesDirectory: URL? {
+        storageDirectory?.appendingPathComponent("files", isDirectory: true)
+    }
+
+    private func fileURL(for id: String) -> URL {
+        (filesDirectory ?? URL(fileURLWithPath: "/tmp"))
+            .appendingPathComponent("\(id).mp4")
     }
 
     private func loadRecords() throws -> [RecordingShareRecord] {
@@ -206,13 +179,50 @@ final class RecordingShareService: ObservableObject {
                                    now: Date = Date()) -> [RecordingShareRecord] {
         var byID: [String: RecordingShareRecord] = [:]
         for record in candidates
-        where record.expiresAt > now && !removedRecordIDs.contains(record.id) {
+        where record.expiresAt > now
+            && !removedRecordIDs.contains(record.id)
+            && RecordingSharingSupport.acceptsStoredEndpoint(record.endpoint) {
             if let existing = byID[record.id], existing.expiresAt >= record.expiresAt {
                 continue
             }
             byID[record.id] = record
         }
         return byID.values.sorted { $0.expiresAt < $1.expiresAt }
+    }
+
+    private func publishArtifacts(_ records: [RecordingShareRecord]) {
+        let activeIDs = Set(records.map(\.id))
+        purgeArtifacts(keeping: activeIDs)
+        for record in records {
+            let file = fileURL(for: record.id)
+            guard FileManager.default.isReadableFile(atPath: file.path) else { continue }
+            LocalShareHTTPServer.shared.register(
+                LocalShareArtifact(id: record.id,
+                                   fileURL: file,
+                                   contentType: "video/mp4",
+                                   expiresAt: record.expiresAt))
+        }
+        if !records.isEmpty {
+            _ = try? LocalShareHTTPServer.shared.ensureListening()
+        }
+    }
+
+    private func purgeArtifacts(keeping ids: Set<String>) {
+        guard let directory = filesDirectory else { return }
+        let manager = FileManager.default
+        guard let files = try? manager.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil) else { return }
+        for file in files {
+            let name = file.deletingPathExtension().lastPathComponent
+            if ids.contains(name) { continue }
+            try? manager.removeItem(at: file)
+            LocalShareHTTPServer.shared.unregister(id: name)
+        }
+    }
+
+    private func discardArtifact(id: String) {
+        LocalShareHTTPServer.shared.unregister(id: id)
+        try? FileManager.default.removeItem(at: fileURL(for: id))
     }
 
     private func scheduleExpiryRefresh(now: Date = Date()) {

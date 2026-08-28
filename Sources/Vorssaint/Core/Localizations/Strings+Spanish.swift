@@ -577,7 +577,7 @@ extension Strings {
         updateChecking: "Buscando…",
         updateUpToDate: "Tienes la última versión.",
         updateAvailablePrefix: "Actualización disponible:",
-        updateInstallButton: "Descargar e instalar",
+        updateInstallButton: "Ver los cambios en GitHub",
         updateDownloading: "Descargando la actualización…",
         updateInstalling: "Instalando y reiniciando…",
         updateFailedPrefix: "No se pudo comprobar:",

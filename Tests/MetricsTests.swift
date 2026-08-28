@@ -15008,43 +15008,78 @@ struct MetricsTests {
                "the latest screenshot editor shortcut defaults to control option command E")
         expect(ScreenshotShareDuration.allCases.map(\.rawValue) == [3_600, 21_600, 86_400],
                "temporary links allow only one, six or twenty-four hours")
-        let testShareEndpoint = ScreenshotSharingSupport.endpoint(
-            bundleIdentifier: ScreenshotSharingSupport.developerBundleIdentifier,
-            developerOverride: "https://test.example/")
-        expect(testShareEndpoint.absoluteString == "https://test.example"
-                && ScreenshotSharingSupport.endpoint(
-                    bundleIdentifier: "com.vorssaint.utils",
-                    developerOverride: "https://test.example").absoluteString
-                    == ScreenshotSharingSupport.productionEndpoint.absoluteString
-                && ScreenshotSharingSupport.endpoint(
-                    bundleIdentifier: ScreenshotSharingSupport.developerBundleIdentifier,
-                    developerOverride: "http://test.example")
-                    == ScreenshotSharingSupport.productionEndpoint,
-               "only the Developer build accepts a valid HTTPS test endpoint")
-        expect(ScreenshotSharingSupport.uploadURL(endpoint: testShareEndpoint,
-                                                  duration: .sixHours)?.absoluteString
-                == "https://test.example/v1/screenshots?expiresIn=21600",
-               "sharing builds the fixed upload route and expiration query")
         let shareNow = Date(timeIntervalSince1970: 1_000)
-        let shareResponse = ScreenshotShareResponse(
-            id: String(repeating: "a", count: 32),
-            viewPath: "/s/\(String(repeating: "a", count: 32))",
-            expiresAt: "1970-01-01T01:16:40.125Z",
-            deleteToken: String(repeating: "b", count: 43))
-        expect(ScreenshotSharingSupport.record(response: shareResponse,
-                                                endpoint: testShareEndpoint,
-                                                now: shareNow)?.url.absoluteString
-                == "https://test.example/s/\(String(repeating: "a", count: 32))",
-               "a valid service response becomes an owner-held link record")
-        let forgedShareResponse = ScreenshotShareResponse(
+        let localShareID = String(repeating: "a", count: 32)
+        let localShareToken = String(repeating: "b", count: 43)
+        expect(ScreenshotSharingSupport.viewURL(port: 18_765, id: localShareID)?.absoluteString
+                == "http://127.0.0.1:18765/s/\(localShareID)",
+               "a screenshot link is a loopback URL on this Mac")
+        expect(ScreenshotSharingSupport.localRecord(
+            id: localShareID,
+            port: 18_765,
+            expiresAt: shareNow.addingTimeInterval(21_600),
+            deleteToken: localShareToken,
+            now: shareNow)?.url.absoluteString
+                == "http://127.0.0.1:18765/s/\(localShareID)",
+               "a valid local share becomes an owner-held link record")
+        expect(ScreenshotSharingSupport.localRecord(
             id: "guessable",
-            viewPath: "/s/guessable",
-            expiresAt: "1970-01-01T01:16:40.125Z",
-            deleteToken: "short")
-        expect(ScreenshotSharingSupport.record(response: forgedShareResponse,
-                                                endpoint: testShareEndpoint,
-                                                now: shareNow) == nil,
+            port: 18_765,
+            expiresAt: shareNow.addingTimeInterval(21_600),
+            deleteToken: "short",
+            now: shareNow) == nil,
                "guessable ids and short deletion tokens are rejected")
+        expect(!ScreenshotSharingSupport.acceptsStoredEndpoint(
+                    URL(string: "https://example.invalid")!),
+               "a remote HTTPS host is never treated as a share endpoint")
+        expect(LocalShareSupport.isLocalLoopbackEndpoint(
+                    URL(string: "http://127.0.0.1:18765")!),
+               "loopback HTTP is an accepted share endpoint")
+        expect(LocalShareSupport.isTailscaleIPv4("100.64.0.1")
+                && LocalShareSupport.isTailscaleIPv4("100.127.255.254")
+                && !LocalShareSupport.isTailscaleIPv4("100.63.255.255")
+                && !LocalShareSupport.isTailscaleIPv4("100.128.0.1")
+                && !LocalShareSupport.isTailscaleIPv4("192.168.1.10"),
+               "only the Tailscale CGNAT range 100.64.0.0/10 counts as a tailnet host")
+        expect(LocalShareSupport.isPrivateShareEndpoint(
+                    URL(string: "http://100.101.102.103:18765")!),
+               "a tailnet address may hold a share endpoint")
+        expect(!LocalShareSupport.isPrivateShareEndpoint(
+                    URL(string: "http://192.168.1.10:18765")!)
+                && !LocalShareSupport.isPrivateShareEndpoint(
+                    URL(string: "http://93.184.216.34:18765")!)
+                && !LocalShareSupport.isPrivateShareEndpoint(
+                    URL(string: "https://screenshots.example:443")!),
+               "LAN, public and HTTPS hosts are never share endpoints")
+        expect(LocalShareSupport.viewURL(host: "100.64.0.7",
+                                         port: 18_765,
+                                         id: localShareID)?.absoluteString
+                == "http://100.64.0.7:18765/s/\(localShareID)",
+               "the opt-in Tailscale mode builds links on the tailnet address")
+        expect(LocalShareSupport.baseURL(host: "203.0.113.5", port: 18_765) == nil,
+               "share URLs refuse any host outside loopback and the tailnet range")
+        let updaterSource = (try? String(
+            contentsOfFile: "Sources/Vorssaint/Services/Update/UpdateService.swift",
+            encoding: .utf8)) ?? ""
+        expect(!updaterSource.contains("Vorssaint-update.dmg")
+                && !updaterSource.contains("dataTask(with: downloadURL)"),
+               "the fork updater is notify-only and never downloads the upstream DMG")
+        let shareSourcePaths = [
+            "Sources/Vorssaint/Services/QuickTools/ScreenshotSharingSupport.swift",
+            "Sources/Vorssaint/Services/QuickTools/ScreenshotShareService.swift",
+            "Sources/Vorssaint/Services/Recorder/RecordingSharingSupport.swift",
+            "Sources/Vorssaint/Services/Recorder/RecordingShareService.swift",
+            "Sources/Vorssaint/Services/LocalShareSupport.swift",
+            "Sources/Vorssaint/Services/LocalShareHTTPServer.swift",
+            "Sources/Vorssaint/Services/Feedback/FeedbackService.swift",
+        ]
+        for path in shareSourcePaths {
+            let source = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+            expect(!source.contains("screenshots.vorssaint.com"),
+                   "\(path) must not name the former remote share host")
+            expect(!source.contains("session.upload"),
+                   "\(path) must not upload share payloads")
+        }
         expect(Defaults.registeredDefaults[DefaultsKey.panelUtilityScreenshot] as? Bool == true,
                "the panel row ships visible like its siblings")
         let recentCaptureIDs = (0..<14).map { _ in UUID() }
@@ -16608,7 +16643,9 @@ struct MetricsTests {
                 && !backupKeys.contains(DefaultsKey.cleanerLastAutoRun)
                 && !backupKeys.contains(DefaultsKey.statusItemPlacementGeneration)
                 && !backupKeys.contains(DefaultsKey.displaysSwitchedOff)
-                && !backupKeys.contains(DefaultsKey.screenshotSharingDeveloperEndpoint),
+                && !backupKeys.contains(DefaultsKey.screenshotSharingDeveloperEndpoint)
+                && !backupKeys.contains(DefaultsKey.localShareListenPort)
+                && !backupKeys.contains(DefaultsKey.localShareTailscaleEnabled),
                "backup never carries private content, live state or machine markers")
         expect(Defaults.registeredDefaults[DefaultsKey.displaysSwitchedOff] == nil,
                "a display switched off is a repair note for this machine, not a setting")
@@ -18041,24 +18078,22 @@ struct MetricsTests {
 
         expect(RecordingShareDuration.allCases.map(\.rawValue) == [3_600, 21_600],
                "recording links allow only one or six hours")
-        let recordingShareEndpoint = RecordingSharingSupport.endpoint(
-            bundleIdentifier: RecordingSharingSupport.developerBundleIdentifier,
-            developerOverride: "https://test.example/")
-        expect(RecordingSharingSupport.uploadURL(endpoint: recordingShareEndpoint,
-                                                 duration: .sixHours)?.absoluteString
-                == "https://test.example/v1/recordings?expiresIn=21600",
-               "recording sharing uses its fixed endpoint and expiration query")
         let recordingID = String(repeating: "r", count: 32)
-        let recordingResponse = RecordingShareResponse(
+        let recordingToken = String(repeating: "t", count: 43)
+        expect(RecordingSharingSupport.viewURL(port: 18_765, id: recordingID)?.absoluteString
+                == "http://127.0.0.1:18765/s/\(recordingID)",
+               "a recording link is a loopback URL on this Mac")
+        expect(RecordingSharingSupport.localRecord(
             id: recordingID,
-            viewPath: "/s/\(recordingID)",
-            expiresAt: "1970-01-01T06:16:40.000Z",
-            deleteToken: String(repeating: "t", count: 43))
-        expect(RecordingSharingSupport.record(response: recordingResponse,
-                                              endpoint: recordingShareEndpoint,
-                                              now: Date(timeIntervalSince1970: 1_000))?.id
+            port: 18_765,
+            expiresAt: Date(timeIntervalSince1970: 1_000).addingTimeInterval(21_600),
+            deleteToken: recordingToken,
+            now: Date(timeIntervalSince1970: 1_000))?.id
                 == recordingID,
-               "a valid six-hour recording response becomes an owner-held record")
+               "a valid six-hour local recording becomes an owner-held record")
+        expect(!RecordingSharingSupport.acceptsStoredEndpoint(
+                    URL(string: "https://example.invalid")!),
+               "a remote recording host is never treated as a share endpoint")
         let recordingPlan = RecordingSharingSupport.encodingPlan(
             duration: 30,
             baseSize: CGSize(width: 3840, height: 2160),

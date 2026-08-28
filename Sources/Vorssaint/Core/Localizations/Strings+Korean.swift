@@ -578,7 +578,7 @@ extension Strings {
         updateChecking: "확인하는 중…",
         updateUpToDate: "최신 버전을 사용하고 있습니다.",
         updateAvailablePrefix: "업데이트를 사용할 수 있습니다:",
-        updateInstallButton: "다운로드 및 설치",
+        updateInstallButton: "GitHub에서 변경 사항 보기",
         updateDownloading: "업데이트 다운로드 중…",
         updateInstalling: "설치하고 다시 시작하는 중…",
         updateFailedPrefix: "확인하지 못했습니다:",
