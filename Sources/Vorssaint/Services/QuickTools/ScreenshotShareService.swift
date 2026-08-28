@@ -19,35 +19,19 @@ final class ScreenshotShareService: ObservableObject {
 
     @Published private(set) var records: [ScreenshotShareRecord] = []
 
-    private let session: URLSession
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private var expiryRefresh: DispatchWorkItem?
     private var removedRecordIDs = Set<String>()
 
     private init() {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.httpCookieAcceptPolicy = .never
-        configuration.httpShouldSetCookies = false
-        configuration.timeoutIntervalForRequest = 75
-        configuration.timeoutIntervalForResource = 90
-        configuration.waitsForConnectivity = false
-        session = URLSession(configuration: configuration)
         refresh()
-    }
-
-    var endpoint: URL {
-        ScreenshotSharingSupport.endpoint(
-            bundleIdentifier: Bundle.main.bundleIdentifier,
-            developerOverride: UserDefaults.standard.string(
-                forKey: DefaultsKey.screenshotSharingDeveloperEndpoint))
     }
 
     func refresh(now: Date = Date()) {
         guard let stored = try? loadRecords() else {
             records = normalizedRecords(records, now: now)
+            publishArtifacts(records)
             scheduleExpiryRefresh(now: now)
             return
         }
@@ -55,12 +39,14 @@ final class ScreenshotShareService: ObservableObject {
         if active != stored {
             guard (try? saveRecords(active)) != nil else {
                 records = active
+                publishArtifacts(active)
                 scheduleExpiryRefresh(now: now)
                 return
             }
         }
         removedRecordIDs.removeAll()
         records = active
+        publishArtifacts(active)
         scheduleExpiryRefresh(now: now)
     }
 
@@ -70,81 +56,57 @@ final class ScreenshotShareService: ObservableObject {
             throw ScreenshotShareError.unavailable
         }
         guard !pngData.isEmpty,
-              pngData.count <= ScreenshotSharingSupport.maximumUploadBytes,
+              pngData.count <= ScreenshotSharingSupport.maximumShareBytes,
               pngData.starts(with: [137, 80, 78, 71, 13, 10, 26, 10])
         else { throw ScreenshotShareError.invalidImage }
-        let serviceEndpoint = endpoint
-        guard let url = ScreenshotSharingSupport.uploadURL(endpoint: serviceEndpoint,
-                                                           duration: duration)
-        else { throw ScreenshotShareError.invalidEndpoint }
 
-        // Do not create a link unless its private deletion token has a place
-        // to live. A successful upload must never disappear from the app just
-        // because local persistence was already unavailable.
         do {
             try saveRecords(normalizedRecords(try loadRecords() + records))
         } catch {
             throw ScreenshotShareError.localStorage
         }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("image/png", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
-
-        let data: Data
-        let response: URLResponse
+        let port: UInt16
         do {
-            (data, response) = try await session.upload(for: request, from: pngData)
+            port = try LocalShareHTTPServer.shared.ensureListening()
         } catch {
-            throw ScreenshotShareError.unavailable
+            throw ScreenshotShareError.invalidEndpoint
         }
-        guard let http = response as? HTTPURLResponse else {
-            throw ScreenshotShareError.invalidResponse
-        }
-        guard http.statusCode == 201 else {
-            throw http.statusCode == 429 || http.statusCode == 503 || http.statusCode == 507
-                ? ScreenshotShareError.unavailable
-                : ScreenshotShareError.rejected
-        }
-        guard data.count <= 64 * 1_024,
-              let decoded = try? decoder.decode(ScreenshotShareResponse.self, from: data),
-              let record = ScreenshotSharingSupport.record(response: decoded,
-                                                            endpoint: serviceEndpoint)
+
+        let id = LocalShareSupport.randomIdentifier()
+        let deleteToken = LocalShareSupport.randomDeleteToken()
+        let expiresAt = Date().addingTimeInterval(TimeInterval(duration.rawValue))
+        guard let record = ScreenshotSharingSupport.localRecord(
+            id: id, port: port, expiresAt: expiresAt, deleteToken: deleteToken)
         else { throw ScreenshotShareError.invalidResponse }
+
+        guard let directory = filesDirectory,
+              PrivateFileStore.createDirectory(at: directory),
+              PrivateFileStore.write(pngData, to: fileURL(for: id))
+        else { throw ScreenshotShareError.localStorage }
 
         removedRecordIDs.remove(record.id)
         let updated = normalizedRecords(records + [record])
         do {
             try saveRecords(updated)
         } catch {
-            // The preflight succeeded, so this is a narrow race. Revoke the
-            // new link when possible instead of leaving its deletion token
-            // only in memory. If revocation also fails, keep the record visible
-            // so it can still be copied or deleted from Settings this session.
-            if (try? await deleteRemote(record)) != nil {
-                removedRecordIDs.insert(record.id)
-                throw ScreenshotShareError.localStorage
-            }
+            discardArtifact(id: record.id)
+            throw ScreenshotShareError.localStorage
         }
         records = updated
+        publishArtifacts(updated)
         scheduleExpiryRefresh()
         return record
     }
 
     func delete(_ record: ScreenshotShareRecord) async throws {
-        if record.expiresAt > Date() {
-            try await deleteRemote(record)
-        }
+        discardArtifact(id: record.id)
         removedRecordIDs.insert(record.id)
         let stored = try? loadRecords()
         let remaining = normalizedRecords((stored ?? []) + records)
         records = remaining
+        publishArtifacts(remaining)
         scheduleExpiryRefresh()
-        // Remote deletion already succeeded (or expiration already removed
-        // the image), so a local cleanup problem must not report a false
-        // deletion failure to the person.
         if stored != nil, (try? saveRecords(remaining)) != nil {
             removedRecordIDs.remove(record.id)
         }
@@ -157,28 +119,18 @@ final class ScreenshotShareService: ObservableObject {
         return pasteboard.setString(url.absoluteString, forType: .string)
     }
 
-    private func deleteRemote(_ record: ScreenshotShareRecord) async throws {
-        let url = record.endpoint.appendingPathComponent("v1", isDirectory: true)
-            .appendingPathComponent("screenshots", isDirectory: true)
-            .appendingPathComponent(record.id, isDirectory: false)
-        var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
-        request.setValue("Bearer \(record.deleteToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let response: URLResponse
-        do {
-            (_, response) = try await session.data(for: request)
-        } catch {
-            throw ScreenshotShareError.unavailable
-        }
-        guard let http = response as? HTTPURLResponse,
-              http.statusCode == 204 || http.statusCode == 404
-        else { throw ScreenshotShareError.unavailable }
-    }
-
     private var storageDirectory: URL? {
         PrivateFileStore.containerURL?
             .appendingPathComponent("TemporaryScreenshotLinks", isDirectory: true)
+    }
+
+    private var filesDirectory: URL? {
+        storageDirectory?.appendingPathComponent("files", isDirectory: true)
+    }
+
+    private func fileURL(for id: String) -> URL {
+        (filesDirectory ?? URL(fileURLWithPath: "/tmp"))
+            .appendingPathComponent("\(id).png")
     }
 
     private func loadRecords() throws -> [ScreenshotShareRecord] {
@@ -208,13 +160,50 @@ final class ScreenshotShareService: ObservableObject {
                                    now: Date = Date()) -> [ScreenshotShareRecord] {
         var byID: [String: ScreenshotShareRecord] = [:]
         for record in candidates
-        where record.expiresAt > now && !removedRecordIDs.contains(record.id) {
+        where record.expiresAt > now
+            && !removedRecordIDs.contains(record.id)
+            && ScreenshotSharingSupport.acceptsStoredEndpoint(record.endpoint) {
             if let existing = byID[record.id], existing.expiresAt >= record.expiresAt {
                 continue
             }
             byID[record.id] = record
         }
         return byID.values.sorted { $0.expiresAt < $1.expiresAt }
+    }
+
+    private func publishArtifacts(_ records: [ScreenshotShareRecord]) {
+        let activeIDs = Set(records.map(\.id))
+        purgeArtifacts(keeping: activeIDs)
+        for record in records {
+            let file = fileURL(for: record.id)
+            guard FileManager.default.isReadableFile(atPath: file.path) else { continue }
+            LocalShareHTTPServer.shared.register(
+                LocalShareArtifact(id: record.id,
+                                   fileURL: file,
+                                   contentType: "image/png",
+                                   expiresAt: record.expiresAt))
+        }
+        if !records.isEmpty {
+            _ = try? LocalShareHTTPServer.shared.ensureListening()
+        }
+    }
+
+    private func purgeArtifacts(keeping ids: Set<String>) {
+        guard let directory = filesDirectory else { return }
+        let manager = FileManager.default
+        guard let files = try? manager.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil) else { return }
+        for file in files {
+            let name = file.deletingPathExtension().lastPathComponent
+            if ids.contains(name) { continue }
+            try? manager.removeItem(at: file)
+            LocalShareHTTPServer.shared.unregister(id: name)
+        }
+    }
+
+    private func discardArtifact(id: String) {
+        LocalShareHTTPServer.shared.unregister(id: id)
+        try? FileManager.default.removeItem(at: fileURL(for: id))
     }
 
     private func scheduleExpiryRefresh(now: Date = Date()) {

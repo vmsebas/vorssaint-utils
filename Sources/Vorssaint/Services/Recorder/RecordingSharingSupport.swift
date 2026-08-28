@@ -30,13 +30,6 @@ struct RecordingShareRecord: Codable, Equatable, Identifiable {
     }
 }
 
-struct RecordingShareResponse: Decodable {
-    let id: String
-    let viewPath: String
-    let expiresAt: String
-    let deleteToken: String
-}
-
 enum RecordingSharingSupport {
     struct EncodingPlan: Equatable {
         let size: CGSize
@@ -45,50 +38,37 @@ enum RecordingSharingSupport {
         let audioBitRate: Int
     }
 
-    static let productionEndpoint = URL(string: "https://screenshots.vorssaint.com")!
-    static let developerBundleIdentifier = "com.vorssaint.utils.dev"
-    /// Leaves transport headroom below the public 100 MB request ceiling.
+    /// Local size cap so a share file stays practical on disk. Nothing is uploaded.
     static let maximumUploadBytes = 96_000_000
     static let targetUploadBytes = 90_000_000
     static let maximumEdge: CGFloat = 1_920
     static let minimumVideoBitRate = 350_000
     static let audioBitRate = 128_000
 
-    static func endpoint(bundleIdentifier: String?, developerOverride: String?) -> URL {
-        guard bundleIdentifier == developerBundleIdentifier,
-              let developerOverride,
-              let candidate = ScreenshotSharingSupport.sanitizedEndpoint(developerOverride)
-        else { return productionEndpoint }
-        return candidate
-    }
-
-    static func uploadURL(endpoint: URL, duration: RecordingShareDuration) -> URL? {
-        let base = endpoint.appendingPathComponent("v1", isDirectory: true)
-            .appendingPathComponent("recordings", isDirectory: false)
-        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
-            return nil
-        }
-        components.queryItems = [URLQueryItem(name: "expiresIn",
-                                               value: String(duration.rawValue))]
-        return components.url
-    }
-
-    static func record(response: RecordingShareResponse,
-                       endpoint: URL,
-                       now: Date = Date()) -> RecordingShareRecord? {
-        guard let expiresAt = ScreenshotSharingSupport.expirationDate(response.expiresAt),
-              response.id.range(of: "^[A-Za-z0-9_-]{32}$",
-                                options: .regularExpression) != nil,
-              response.deleteToken.range(of: "^[A-Za-z0-9_-]{43}$",
-                                         options: .regularExpression) != nil,
-              response.viewPath == "/s/\(response.id)",
+    static func localRecord(id: String,
+                            port: UInt16,
+                            expiresAt: Date,
+                            deleteToken: String,
+                            now: Date = Date()) -> RecordingShareRecord? {
+        guard LocalShareSupport.isValidIdentifier(id),
+              LocalShareSupport.isValidDeleteToken(deleteToken),
               expiresAt > now,
-              expiresAt <= now.addingTimeInterval(6 * 60 * 60 + 5 * 60)
+              expiresAt <= now.addingTimeInterval(6 * 60 * 60 + 5 * 60),
+              let endpoint = LocalShareSupport.baseURL(port: port),
+              LocalShareSupport.isLocalLoopbackEndpoint(endpoint)
         else { return nil }
-        return RecordingShareRecord(id: response.id,
+        return RecordingShareRecord(id: id,
                                     endpoint: endpoint,
                                     expiresAt: expiresAt,
-                                    deleteToken: response.deleteToken)
+                                    deleteToken: deleteToken)
+    }
+
+    static func acceptsStoredEndpoint(_ url: URL) -> Bool {
+        LocalShareSupport.isLocalLoopbackEndpoint(url)
+    }
+
+    static func viewURL(port: UInt16, id: String) -> URL? {
+        LocalShareSupport.viewURL(port: port, id: id)
     }
 
     static func encodingPlan(duration: Double,

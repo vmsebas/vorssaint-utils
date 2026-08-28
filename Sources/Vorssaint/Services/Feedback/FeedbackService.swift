@@ -45,6 +45,7 @@ private struct FeedbackSubmission: Codable {
     let kind: FeedbackKind
     let message: String
     let diagnostics: FeedbackDiagnostics?
+    let savedAt: Date
 }
 
 enum FeedbackError: Error {
@@ -58,22 +59,15 @@ enum FeedbackError: Error {
 final class FeedbackService {
     static let shared = FeedbackService()
 
-    private let endpoint = URL(string: "https://screenshots.vorssaint.com/v1/feedback")!
-    private let session: URLSession
     private let encoder = JSONEncoder()
 
     private init() {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.httpCookieAcceptPolicy = .never
-        configuration.httpShouldSetCookies = false
-        configuration.timeoutIntervalForRequest = 20
-        configuration.timeoutIntervalForResource = 30
-        configuration.waitsForConnectivity = false
-        session = URLSession(configuration: configuration)
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
     }
 
+    /// Writes the note to the app's private container. Nothing is posted off
+    /// this Mac.
     func submit(kind: FeedbackKind,
                 message: String,
                 diagnostics: FeedbackDiagnostics?) async throws {
@@ -85,39 +79,20 @@ final class FeedbackService {
         let body = try encoder.encode(FeedbackSubmission(
             kind: kind,
             message: trimmed,
-            diagnostics: diagnostics
+            diagnostics: diagnostics,
+            savedAt: Date()
         ))
         guard body.count <= 8 * 1_024 else { throw FeedbackError.rejected }
 
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.httpBody = body
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        guard let directory = PrivateFileStore.containerURL?
+            .appendingPathComponent("LocalFeedback", isDirectory: true),
+              PrivateFileStore.createDirectory(at: directory)
+        else { throw FeedbackError.unavailable }
 
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
+        let stamp = Int(Date().timeIntervalSince1970)
+        let name = "\(kind.rawValue)-\(stamp)-\(LocalShareSupport.randomIdentifier().prefix(8)).json"
+        guard PrivateFileStore.write(body, to: directory.appendingPathComponent(name)) else {
             throw FeedbackError.unavailable
-        }
-        guard data.count <= 16 * 1_024, let http = response as? HTTPURLResponse else {
-            throw FeedbackError.invalidResponse
-        }
-        switch http.statusCode {
-        case 201:
-            guard let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let id = payload["id"] as? String,
-                  id.range(of: "^[A-Za-z0-9_-]{32}$", options: .regularExpression) != nil
-            else { throw FeedbackError.invalidResponse }
-        case 429:
-            throw FeedbackError.rateLimited
-        case 500...599:
-            throw FeedbackError.unavailable
-        default:
-            throw FeedbackError.rejected
         }
     }
 }

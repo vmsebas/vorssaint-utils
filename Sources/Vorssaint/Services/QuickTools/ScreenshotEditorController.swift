@@ -1137,8 +1137,9 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
 
     // MARK: Export actions
 
-    /// Uploads the rendered editor result without copying the URL or closing
-    /// the editor. The view presents the owner controls after it succeeds.
+    /// Creates a local loopback link for the rendered editor result without
+    /// copying the URL or closing the editor. The view presents the owner
+    /// controls after it succeeds. Nothing is uploaded.
     func share(duration: ScreenshotShareDuration,
                completion: @escaping (ScreenshotShareRecord?) -> Void) {
         guard let image = model.exportImage() else {

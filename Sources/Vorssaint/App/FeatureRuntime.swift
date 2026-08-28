@@ -221,10 +221,12 @@ final class FeatureRuntime: ObservableObject {
         .screenshot: {
             ScreenCaptureService.shared.syncWithPreferences()
             ScreenshotService.shared.syncWithPreferences()
+            ScreenshotShareService.shared.refresh()
         },
         .screenRecorder: {
             ScreenCaptureService.shared.syncWithPreferences()
             ScreenRecorderService.shared.syncWithPreferences()
+            RecordingShareService.shared.refresh()
         },
         .cameraPreview: { CameraPreviewService.shared.syncWithPreferences() },
         .radialMenu: { RadialMenuService.shared.syncWithPreferences() },
